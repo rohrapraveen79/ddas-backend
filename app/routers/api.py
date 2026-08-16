@@ -44,6 +44,12 @@ def matched_file(record: FileRecord) -> MatchedFile:
                        created_at=record.created_at)
 
 
+def is_receipt_expired(expires_at: datetime) -> bool:
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at < datetime.now(timezone.utc)
+
+
 async def find_match(session: AsyncSession, sha256: str, fuzzy: str, size: int) -> DuplicateMatch | None:
     exact = await session.scalar(select(FileRecord).where(FileRecord.sha256 == sha256))
     if exact:
@@ -120,8 +126,7 @@ async def upload_unique(
     try:
         sha256, fuzzy, size = file_fingerprints(temp_path)
         receipt = await session.scalar(select(CheckReceipt).where(CheckReceipt.id == receipt_id).with_for_update())
-        now = datetime.now(timezone.utc)
-        if not receipt or receipt.consumed or receipt.expires_at < now:
+        if not receipt or receipt.consumed or is_receipt_expired(receipt.expires_at):
             raise HTTPException(status_code=409, detail="Check receipt is invalid, consumed, or expired")
         if (receipt.uploader_id, receipt.filename, receipt.sha256, receipt.size_bytes) != (uploader_id, filename, sha256, size):
             raise HTTPException(status_code=422, detail="Uploaded file does not match the check receipt")
@@ -162,7 +167,7 @@ async def upload_unique(
 async def log_duplicate_override(body: OverrideRequest, uploader_id: str = Query(..., min_length=1, max_length=128),
                                  session: AsyncSession = Depends(get_session)) -> OverrideResponse:
     receipt = await session.scalar(select(CheckReceipt).where(CheckReceipt.id == body.receipt_id).with_for_update())
-    if not receipt or receipt.uploader_id != uploader_id or receipt.expires_at < datetime.now(timezone.utc):
+    if not receipt or receipt.uploader_id != uploader_id or is_receipt_expired(receipt.expires_at):
         raise HTTPException(status_code=409, detail="Check receipt is invalid or expired")
     target = await session.get(FileRecord, body.matched_file_id)
     if not target:
